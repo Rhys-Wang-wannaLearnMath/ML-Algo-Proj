@@ -146,7 +146,31 @@ Severity recall & Replacements above a drop threshold & How many larger-drop cas
 
 \subsection{Experimental setup}
 
-The run uses the current normalized project snapshot and no new GPU execution. The perturbation input contains 6,928 cells from 1,299 contexts; the replacement feature table contains 2,739 records across the same context identities. Thus, the experiment tests transfer from controlled perturbations to real replacements within represented contexts, not generalization to unseen contexts. Replacement outcomes remain withheld from fitting and model selection. The implementation uses NumPy 2.1.3, pandas 2.2.3, and scikit-learn 1.6.1. Tree and CatBoost models run on CPU. All models use the same discrepancy mapping, support policy, and balanced draws.
+We use the packaged normalized snapshot and do not run new GPU inference in this comparison. The replacement corpus evaluates 13 models across seven task scopes, three precisions, and 49 logical operators; it contains 1,160 optimized-kernel implementations and 2,739 replacement records. Table~\ref{tab:benchmark-models} lists model and dataset coverage. Language-model sizes follow their names. Replacement implementations come from CUDA-L1 and KernelBench and pass the source study's local differential test~\citep{kernel_correctness_protocol,ouyang2025kernelbench,li2025tritonbench}. The training snapshot contains 6,928 grouped perturbation cells from 1,299 contexts. Each context is a model--logical-kernel--dtype--benchmark combination. Training and replacement records share context identities, so this experiment measures transfer within represented contexts, not generalization to unseen models or contexts. Predictions are frozen before replacement outcomes are scored.
+
+\begin{table}[t]
+\centering
+\caption{Model and benchmark coverage in the replacement corpus. Dataset sample counts follow the source evaluation protocol.}
+\label{tab:benchmark-models}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{0.88}
+\begin{tabularx}{\linewidth}{p{0.15\linewidth}p{0.27\linewidth}Xr}
+\toprule
+Task & Models & Datasets & Inputs per dataset \\
+\midrule
+Multiple-choice QA & Qwen3-8B/14B; Gemma-4-E4B/12B & MMLU & 1,000 \\
+Text generation & Qwen3-8B/14B; Gemma-4-E4B/12B & GSM8K & 1,000 \\
+Image classification & ViT-Base/Large; DINOv2-Large; ConvNeXT-Base; CLIP ViT-B/32 & ImageNet-V2, ImageNet-A, ImageNet-Sketch & 3,000 \\
+Extractive QA & DeBERTa-v3-L & SQuAD v2; AdvQA & 3,612; 3,000 \\
+Text classification (NLI) & DeBERTa-v3-L & MNLI, SNLI, ANLI & 2,000 \\
+ASR (CTC) & Wav2Vec2-base & LibriSpeech test-clean, test-other & 256 each \\
+ASR (seq2seq) & Whisper-small & LibriSpeech test-clean, test-other & 256 each \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Reference and replacement inference use the same weights, precision, inputs, preprocessing, and decoder. The source differential test checks each tensor element against $|y_{\mathrm{opt}}-y_{\mathrm{ref}}|\leq \mathrm{atol}+\mathrm{rtol}|y_{\mathrm{opt}}|$, with $\mathrm{atol}=\mathrm{rtol}=10^{-4}$ for FP32 and $10^{-2}$ for FP16/BF16. MMLU selects A/B/C/D by next-token scores; GSM8K and Whisper use greedy decoding; Wav2Vec2 uses CTC argmax. Our comparison consumes the recorded discrepancies and task-level outcomes rather than rerunning inference. The model comparison uses NumPy 2.1.3, pandas 2.2.3, and scikit-learn 1.6.1; tree and CatBoost models run on CPU.
 
 Of the 2,739 replacements, 121 reduce task accuracy by more than 0.5~pp and 64 of those by more than 1~pp. These cases are uncommon in the full pool, so the balanced protocol preserves them as explicit severity strata instead of allowing the largest class to determine recall. Within each class and severity band, context identifiers receive equal total weight during resampling. The resulting score answers how a model behaves when each selected risk group is represented in the evaluation, rather than how often that group would appear under the natural replacement distribution.
 
