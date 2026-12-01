@@ -150,7 +150,7 @@ We use the packaged normalized snapshot and do not run new GPU inference in this
 
 \begin{table}[t]
 \centering
-\caption{Model and benchmark coverage in the replacement corpus. Dataset sample counts follow the source evaluation protocol.}
+\caption{Model and benchmark coverage in the replacement corpus. The two DeBERTa-v3-L entries are distinct checkpoints for extractive QA and NLI, giving 13 model checkpoints in total. Dataset sample counts follow the source evaluation protocol.}
 \label{tab:benchmark-models}
 \scriptsize
 \setlength{\tabcolsep}{3pt}
@@ -162,8 +162,8 @@ Task & Models & Datasets & Inputs per dataset \\
 Multiple-choice QA & Qwen3-8B/14B; Gemma-4-E4B/12B & MMLU & 1,000 \\
 Text generation & Qwen3-8B/14B; Gemma-4-E4B/12B & GSM8K & 1,000 \\
 Image classification & ViT-Base/Large; DINOv2-Large; ConvNeXT-Base; CLIP ViT-B/32 & ImageNet-V2, ImageNet-A, ImageNet-Sketch & 3,000 \\
-Extractive QA & DeBERTa-v3-L & SQuAD v2; AdvQA & 3,612; 3,000 \\
-Text classification (NLI) & DeBERTa-v3-L & MNLI, SNLI, ANLI & 2,000 \\
+Extractive QA & DeBERTa-v3-L-SQuAD2 & SQuAD v2; AdvQA & 3,612; 3,000 \\
+Text classification (NLI) & DeBERTa-v3-L-ZeroShot & MNLI, SNLI, ANLI & 2,000 \\
 ASR (CTC) & Wav2Vec2-base & LibriSpeech test-clean, test-other & 256 each \\
 ASR (seq2seq) & Whisper-small & LibriSpeech test-clean, test-other & 256 each \\
 \bottomrule
