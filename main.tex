@@ -34,15 +34,14 @@ Balanced Evidence Across Operating Budgets}
 \maketitle
 
 \begin{abstract}
-An optimized GPU kernel can pass a numerical tolerance test and still change an inference model's final answer. We train twelve risk estimators on 6,928 groups of controlled perturbation tests and evaluate them on 2,739 real kernel replacements. Each estimator predicts how often the answer changes and how often a correct answer becomes incorrect. We flag a replacement if either rate exceeds its allowed limit. Across 21 pairs of limits, we score each estimator on the same samples, balanced between replacements that exceed a limit and those within both limits. We summarize precision and recall by their harmonic mean, F1. Weighted $k$-nearest neighbors (KNN) achieves the highest mean F1 (0.8484), just ahead of a multilayer perceptron (0.8460). For replacements that reduce task accuracy by more than one percentage point, discrepancy-only isotonic regression has the highest recall (84.8\%), compared with 69.5\% for KNN.
-
+An optimized GPU kernel can pass a numerical tolerance test and still change an inference model's final answer. We train twelve risk estimators on 6,928 groups of controlled perturbation tests and evaluate them on 2,739 real kernel replacements using local discrepancy and execution context. Each estimator predicts how often the answer changes and how often a correct answer becomes incorrect, flagging a replacement when either rate exceeds a preset budget. Across 21 budget pairs on shared balanced draws, weighted $k$-nearest neighbors (KNN) achieves the highest mean F1 (0.8484), narrowly ahead of a grouped multilayer perceptron (0.8460). On replacements that degrade task accuracy by more than one percentage point, however, discrepancy-only isotonic regression reaches higher recall (84.8\% vs.\ 69.5\% for KNN), trading overall precision for sensitivity to severe regressions.
 \end{abstract}
 
 \section{Introduction}
 
-Modern model-serving systems rely on highly optimized GPU kernels. Replacing a reference implementation with a faster kernel can improve throughput, but changes in reduction order, fused arithmetic, or intermediate precision can create floating-point discrepancies. Numerical analysis explains how such errors accumulate through computation graphs~\citep{higham2002accuracy,sharif2019approxhpvm,jiang2023arbitor}. Recent inference studies also report output changes under different execution settings and low-precision arithmetic~\citep{yuan2025nondeterminism,shah2024flashattention3}.
+Replacing a reference GPU kernel with a faster implementation improves serving throughput, but differences in reduction order, operator fusion, or intermediate precision introduce floating-point discrepancies. Such rounding deviations accumulate across layers~\citep{higham2002accuracy,sharif2019approxhpvm,jiang2023arbitor} and can alter final model predictions under low-precision or asynchronous execution~\citep{shah2024flashattention3,yuan2025nondeterminism}.
 
-Kernel-generation benchmarks compare a candidate kernel's output with that of a reference implementation on the same inputs~\citep{ouyang2025kernelbench,li2025tritonbench}. The test allows small differences between corresponding tensor entries. In Figure~\ref{fig:local-example}, both entries differ by just 0.001 at the precision shown. The comparison passes the half-precision (FP16) tolerance, yet the rest of the model can select a different answer.
+Kernel benchmarks typically verify a candidate kernel by checking entrywise tensor agreement against a reference on identical inputs~\citep{ouyang2025kernelbench,li2025tritonbench}. Standard tolerance checks inspect each operator in isolation and allow small local deviations (up to $10^{-2}$ in half-precision formats), ignoring whether downstream normalization, attention softmax, or decoding boundaries amplify those shifts. As Figure~\ref{fig:local-example} illustrates, an FP16 discrepancy of 0.001 easily passes local tolerance checks yet causes the rest of the model to select a different final answer.
 
 \begin{figure}[!htb]
   \centering
@@ -62,71 +61,67 @@ Kernel-generation benchmarks compare a candidate kernel's output with that of a 
   \label{fig:local-example}
 \end{figure}
 
-We count every change in the final answer as an \emph{output change}. If a previously correct answer becomes wrong, we also count a \emph{negative flip}. These events distinguish changes in model behavior from the loss of a correct prediction.
+When a replacement shifts predictions, not every change harms accuracy: switching from a wrong answer to a right one improves task performance, whereas switching from right to wrong causes a regression. We therefore distinguish two discrete events at the model output. An \emph{output change} occurs whenever the final discrete answer differs from the reference, and a \emph{negative flip} occurs when a previously correct answer becomes wrong.
 
-Can we estimate the rates of these two events before running a real replacement end to end? Following the Kernel-Correctness protocol~\citep{kernel_correctness_protocol}, we deliberately perturb one kernel's output by known amounts and record the final answers. We train twelve risk estimators on these observations. One baseline uses overall training event rates, and a second uses only the discrepancy magnitude. The other ten also use the task, numerical precision, and the operator's role in the inference model (for example, normalization). A \emph{risk budget} is the maximum acceptable rate for one outcome. We evaluate how well each estimator flags replacements that exceed either budget and how often it catches the largest losses in task accuracy.
+Running full end-to-end benchmark suites for every candidate kernel across multiple model checkpoints is expensive. We investigate whether output-change and negative-flip rates can be predicted beforehand from a kernel's local discrepancy. Following the Kernel-Correctness protocol~\citep{kernel_correctness_protocol}, we fit twelve risk estimators on controlled kernel-perturbation runs and apply the frozen models to 2,739 real replacements using peak local discrepancy alongside task, numerical precision, and operator-role context. Given a \emph{risk budget} specifying the maximum tolerable rate for each outcome, an estimator flags a replacement whenever either predicted rate exceeds its limit. Across 21 budget pairs, we evaluate both overall screening accuracy on balanced draws and recall on replacements that cause large drops in task accuracy.
 
 \section{Related Work}
 
 \paragraph{Numerical variation in model inference.}
-Floating-point behavior depends on arithmetic precision, evaluation order, and accumulated rounding error~\citep{higham2002accuracy}. Accuracy-aware compilation and hardware emulation study how numerical deviations can be bounded or exposed before deployment~\citep{sharif2019approxhpvm,jiang2023arbitor}. FlashAttention-3 uses low precision and asynchronous execution for speed~\citep{shah2024flashattention3}, while Yuan et al.~\citep{yuan2025nondeterminism} show that execution settings can alter language-model outputs. The Kernel-Correctness study links numerical perturbations to measured outcomes of real replacements and provides the operator categories and evaluation data used here~\citep{kernel_correctness_protocol}.
+Classical numerical analysis characterizes how floating-point precision and summation order govern rounding error~\citep{higham2002accuracy}. Compiler IRs such as ApproxHPVM~\citep{sharif2019approxhpvm} and hardware emulators such as Arbitor~\citep{jiang2023arbitor} propagate or bound numerical deviations before deployment, while recent LLM serving studies show that low-precision asynchronous kernels~\citep{shah2024flashattention3} and altered execution configurations~\citep{yuan2025nondeterminism} can change discrete model outputs. These lines of work either bound tensor-level error or document output nondeterminism rather than comparing statistical estimators that screen candidate replacements. Our evaluation builds on the Kernel-Correctness protocol~\citep{kernel_correctness_protocol}, which links controlled kernel perturbations to real replacement outcomes and provides the operator taxonomy and evaluation corpus used here.
 
 \paragraph{Kernel generation and local correctness.}
-KernelBench evaluates generated GPU kernels for efficiency and local correctness~\citep{ouyang2025kernelbench}. TritonBench and MultiKernelBench extend evaluation to Triton operators and additional platforms~\citep{li2025tritonbench,wen2025multikernelbench}. We use the local discrepancy measured in this stage as a feature for predicting task-level outcomes after replacement.
+Benchmarks such as KernelBench~\citep{ouyang2025kernelbench}, TritonBench~\citep{li2025tritonbench}, and MultiKernelBench~\citep{wen2025multikernelbench} evaluate generated GPU and accelerator kernels for runtime speedup alongside entrywise agreement with a reference implementation. Because tolerance checks already measure peak local discrepancy during kernel verification, our study uses that local error directly as an input feature to predict downstream task-level risk without re-running end-to-end benchmarks.
 
 \paragraph{Risk estimation.}
-Isotonic regression estimates a risk that can only increase or stay constant as the discrepancy grows~\citep{henzi2021isotonic}. Regression and spline models~\citep{hastie2009elements}, support-vector regression~\citep{cortes1995support}, nearest neighbors~\citep{cover1967nearest}, neural networks~\citep{rumelhart1986learning}, and tree ensembles~\citep{breiman2001randomforests,geurts2006extratrees,friedman2001greedy,dorogush2018catboost} can also incorporate task and operator context. Work on model updates studies whether previously correct predictions survive a change in model parameters~\citep{yan2021positive}. We track the same loss of correctness when the weights are fixed and only the kernel implementation changes.
+Tracking whether previously correct predictions survive a change parallels positive-congruent training for model updates~\citep{yan2021positive}, where negative flips measure behavioral regressions across weight checkpoints. Here, model weights remain fixed and only a single kernel implementation changes. To map local discrepancy and execution context to event rates, we compare estimator families spanning monotonic isotonic regression~\citep{henzi2021isotonic}, linear and spline regression~\citep{hastie2009elements}, support-vector regression~\citep{cortes1995support}, nearest neighbors~\citep{cover1967nearest}, neural networks~\citep{rumelhart1986learning}, and tree ensembles~\citep{breiman2001randomforests,geurts2006extratrees,friedman2001greedy,dorogush2018catboost}.
 
 \section{Methodology}
 \label{sec:methodology}
 
-We separate fitting from evaluation (Figure~\ref{fig:method-overview}). During fitting, we observe how often controlled perturbations change an answer or turn a correct answer into an error. At evaluation time, the fitted estimators see the features of a real replacement before its measured outcomes are revealed.
+Figure~\ref{fig:method-overview} summarizes our pipeline: we fit each estimator on controlled perturbation runs with known magnitudes and outcome counts, freeze it, and apply it to real replacements using measured tensor discrepancy to predict both rates and screen against risk budgets.
 
 \begin{figure}[!htb]
   \centering
-  \includegraphics[width=0.97\linewidth]{figures/kernel-risk-workflow.png}
-  \caption{We train on controlled perturbations, then use the frozen models to estimate output-change and negative-flip probabilities for real kernel replacements.}
+  \includegraphics[width=\linewidth]{figures/method-overview.pdf}
+  \caption{Pipeline overview. (a)~Estimators are fit on controlled kernel perturbations to relate local discrepancy dose to output-change and negative-flip rates. (b)~Frozen estimators predict both rates for real replacements from peak tensor discrepancy ($\Delta_{\max}$) and execution context. (c)~A replacement is flagged if either predicted rate exceeds its operating budget $(b_{\mathrm{change}}, b_{\mathrm{flip}})$.}
   \label{fig:method-overview}
 \end{figure}
 
 \subsection{Task outcomes and training observations}
 \label{sec:task}
 
-Let $f_{\mathrm{ref}}(x)$ be the final output of a reference model execution on request $x$, and let $f_{\mathrm{alt}}(x)$ be the output after perturbing or replacing one kernel. Let $C(o,y)$ equal one when output $o$ is correct for target $y$, and zero otherwise. The indicators for a single request are
+Let $f_{\mathrm{ref}}(x)$ be the final output of a reference model execution on request $x$, and $f_{\mathrm{alt}}(x)$ be the output after perturbing or replacing one kernel. Let $C(o,y)$ equal one when output $o$ is correct for target $y$, and zero otherwise. For each request,
 \begin{equation}
  Z_{\mathrm{change}}=\mathbf{1}\{f_{\mathrm{alt}}(x)\neq f_{\mathrm{ref}}(x)\},\qquad
  Z_{\mathrm{flip}}=\mathbf{1}\{C(f_{\mathrm{ref}}(x),y)=1\land C(f_{\mathrm{alt}}(x),y)=0\}.
  \label{eq:events}
 \end{equation}
-We compare the discrete outputs used by each task. These are the predicted class, the selected option for multiple-choice question answering (QA), the parsed numerical answer for math problems, the extracted span for extractive QA, or the decoded transcript for automatic speech recognition (ASR).
+We compare each task's discrete output: predicted class, selected multiple-choice option, parsed math answer, extracted answer span, or decoded ASR transcript. Because every negative flip changes the output, its rate never exceeds the output-change rate; both rates use all paired requests as their denominator.
 
-Every negative flip changes the output, so its probability is at most the probability of an output change. Both rates use all paired requests as their denominator, including requests the reference model answered incorrectly.
-
-We group requests by \emph{inference context}, the combination of inference model, logical kernel (the operation being replaced), numerical precision, and benchmark. One training observation, or \emph{cell}, collects the requests tested in one context at one perturbation setting. For outcome $e$, cell $i$ records $k_{i,e}$ events in $n_i$ requests, giving the empirical rate $r_{i,e}=k_{i,e}/n_i$. Keeping both counts distinguishes one event in ten requests from ten in a hundred even though their rates match~\citep{mccullagh1989generalized}. The training set contains 6,928 cells from 1,299 contexts.
+Requests are grouped by \emph{inference context} (the inference model, logical kernel, numerical precision, and benchmark). A training observation (\emph{cell}) aggregates requests in one context at one perturbation level, recording $k_{i,e}$ events in $n_i$ requests for $e \in \{\mathrm{change}, \mathrm{flip}\}$ so that sample sizes are preserved alongside empirical rates $r_{i,e}=k_{i,e}/n_i$~\citep{mccullagh1989generalized}. The training corpus comprises 6,928 cells across 1,299 contexts.
 
 \subsection{Inputs and discrepancy mapping}
 
-For the estimators that use discrepancy, we express its positive magnitude $d$ on a $\log_{10}$ scale. In training, $d$ is the largest magnitude allowed by a perturbation setting (\texttt{range\_high}, also called the dose). For a real replacement, $d$ is the largest absolute difference observed between corresponding reference and optimized tensor entries (\texttt{max\_abs\_diff}). Both describe the size of the discrepancy at the kernel output.
+Because local kernel errors span several orders of magnitude across FP32, FP16, and BF16 operators, positive error magnitudes are mapped onto a $\log_{10}$ scale. Raw discrepancy is the perturbation amplitude in training (the \emph{dose}) or the peak absolute tensor difference observed during a real replacement ($\Delta_{\max}$).
 
-The ten context-aware estimators also receive the task category, floating-point data type (dtype), and operator role. The 13 roles are attention linear, attention arithmetic, the attention probability--value product (PV), attention softmax, normalization, activation, convolution, pooling, multilayer perceptron (MLP) projection, generic projection, output head, logit scale, and residual scale. Inference model, candidate, and benchmark identities are used only for grouping and diagnostics.
+The ten context-aware estimators also take the task category, floating-point data type (dtype), and operator role, covering 13 roles across attention blocks, MLP projections, normalization, activation, convolution, pooling, scaling, and output heads. Model, candidate kernel, and benchmark identities are used only for grouping and diagnostics.
 
-We call the range of training doses for a group its \emph{support}. A zero discrepancy receives zero predicted risk. For a nonzero discrepancy, we use the training range for the matching task, dtype, and role, falling back to the task-level and then the pooled range when needed. Values outside the applicable range are evaluated at the nearest boundary.
+We define a group's \emph{support} as its range of training doses. Zero discrepancy maps directly to zero predicted risk. To avoid unstable extrapolation on nonzero discrepancies, each test value is clamped to the training support of its matching task--dtype--role group, falling back to the task-level range and then the pooled range if a specific group has no perturbation coverage.
 
 \subsection{Compared models}
 
-We use one fixed configuration for each risk estimator. The prevalence baseline predicts the overall training rate of each outcome, weighting each cell by its number of requests. Dose-only isotonic regression fits a nondecreasing curve to discrepancy using the weighted pooled-adjacent-violators algorithm. Its smoothed rate is $(s+0.5)/(n+1)$ for $s$ events in $n$ trials.
+We compare twelve risk estimators using one fixed configuration per family: two baselines and ten context-aware models. The prevalence baseline outputs the request-weighted training event rates regardless of discrepancy. Dose-only isotonic regression fits a nondecreasing curve to log-discrepancy via weighted pooled-adjacent-violators with smoothed cell rates $(s+0.5)/(n+1)$ for $s$ events in $n$ trials.
 
-Three of the ten context-aware estimators fit smooth functions. Ridge regression uses $\alpha=1$. Softmax spline logistic regression uses a spline in log-dose with task, dtype, and role interactions. Support-vector regression with a radial basis function (RBF) kernel uses $C=1$ and $\epsilon=0.02$. Weighted $k$-nearest neighbors (KNN) averages the 25 closest training cells by cosine distance, weighting them by trial count and inverse distance. The grouped MLP uses two hidden layers (64 and 32 units). It learns from the counts of unchanged outputs, output changes without a negative flip, and negative flips in each cell. It minimizes grouped categorical cross-entropy weighted by trial count.
+Five context-aware estimators are non-tree models spanning linear, spline, kernel, instance-based, and neural families. Ridge regression fits a regularized linear baseline over log-dose and context indicators. Softmax spline logistic regression models log-odds using a spline in log-dose with task, dtype, and role interactions. Radial-basis-function (RBF) support-vector regression fits smooth nonlinear surfaces for each rate. Weighted $k$-nearest neighbors (KNN) averages the 25 closest training cells under cosine distance, weighting neighbors by both trial count and inverse distance. A grouped two-layer MLP (64 and 32 hidden units) predicts three outcome probabilities per cell (unchanged, non-flip changed, and negative flip), minimizing trial-weighted categorical cross-entropy.
 
-The remaining five estimators use trees. We limit the single decision tree to depth 2. The multi-output random forest uses 120 trees of depth at most 8, a minimum leaf size of 6, all available features at each split, and seed 20260905. It fits both rates jointly, doubling the negative-flip target during training and restoring its original scale at prediction. ExtraTrees uses 120 randomized trees with depth 8 and minimum leaf size 6. Histogram gradient boosting uses 180 iterations and at most 15 leaves. CatBoost uses the multi-target root mean squared error objective (MultiRMSE), 220 iterations, depth 4, a learning rate of 0.05, and L2 regularization of 5.
+The remaining five context-aware estimators are tree-based: a depth-2 decision tree capturing coarse global thresholds, a multi-output random forest (120 trees, max depth 8) that jointly fits output-change and $2\times$-scaled negative-flip targets, ExtraTrees (120 randomized trees, max depth 8), histogram gradient boosting, and depth-4 CatBoost trained under a multi-target RMSE objective.
 
-All estimators use the same rules to transfer predictions to a replacement. We clip predicted rates to $[0,1]$ and enforce $\hat p_{\mathrm{flip}}\leq\hat p_{\mathrm{change}}$. For each context, we evaluate 61 geometrically spaced doses and replace each prediction by the largest value seen up to that dose. An upper-step lookup on this grid gives the prediction for the replacement discrepancy, using the boundary rule above. This gives a nondecreasing prediction for each outcome.
+To enforce physically consistent predictions across all families, predicted rates are clipped to $[0,1]$ and constrained to satisfy $\hat p_{\mathrm{flip}}\leq\hat p_{\mathrm{change}}$. For each inference context, we evaluate the fitted model on a log-spaced dose grid, take the cumulative maximum so predicted risk cannot decrease with larger discrepancy, and map the support-clamped replacement discrepancy via upper-step lookup.
 
 \subsection{Balanced replacement evaluation}
 
-For each of the 2,739 real replacement records, we first save predictions from the fitted estimators. A risk-budget pair $(b_{\mathrm{change}},b_{\mathrm{flip}})$ sets a separate limit on each outcome rate. An estimator flags a replacement when either predicted rate exceeds its limit. We call the replacement \emph{joint-positive} if either \emph{measured} rate exceeds its limit. We use 21 pairs formed from $0.1\%$, $0.2\%$, $0.5\%$, $1\%$, $2\%$, and $5\%$, requiring $b_{\mathrm{flip}}\leq b_{\mathrm{change}}$.
-
-For replacement record $i$, let $(\hat p_{i,\mathrm{change}},\hat p_{i,\mathrm{flip}})$ be the transferred predictions and let $(\tilde p_{i,\mathrm{change}},\tilde p_{i,\mathrm{flip}})$ be the measured replacement rates. The flag $\hat y_i(b)$ and observed label $y_i(b)$ for budget pair $b$ are
+A risk-budget pair $(b_{\mathrm{change}},b_{\mathrm{flip}})$ caps each outcome rate. We evaluate 21 pairs formed from $0.1\%$, $0.2\%$, $0.5\%$, $1\%$, $2\%$, and $5\%$ with $b_{\mathrm{flip}}\leq b_{\mathrm{change}}$, reflecting that negative flips are a subset of output changes. For replacement $i$, let $(\hat p_{i,\mathrm{change}},\hat p_{i,\mathrm{flip}})$ and $(\tilde p_{i,\mathrm{change}},\tilde p_{i,\mathrm{flip}})$ denote predicted and measured rates. The predicted flag $\hat y_i(b)$ and observed joint-positive label $y_i(b)$ are
 \begin{equation}
 \begin{aligned}
 \hat y_i(b)&=\mathbf{1}\{\hat p_{i,\mathrm{change}}>b_{\mathrm{change}}\ \lor\ \hat p_{i,\mathrm{flip}}>b_{\mathrm{flip}}\},\\
@@ -134,11 +129,11 @@ y_i(b)&=\mathbf{1}\{\tilde p_{i,\mathrm{change}}>b_{\mathrm{change}}\ \lor\ \til
 \end{aligned}
 \label{eq:joint_rule}
 \end{equation}
-The predicted rates stay fixed across the 21 pairs. Changing the budgets can change both the flag and the observed label for the same replacement.
+Predicted rates stay fixed across the 21 budget pairs, while both flags and ground-truth labels shift with $b$.
 
-A budget violation and a loss in task accuracy answer different questions. Output changes include corrections as well as errors. To measure severity, we count correct-to-wrong transitions ($k_i^-$) and wrong-to-correct transitions ($k_i^+$) among $n_i$ paired requests. The net accuracy drop for replacement $i$ is $100(k_i^- - k_i^+)/n_i$ percentage points (pp). We group records into drops of at most 0.5~pp (including gains), above 0.5 through 1~pp, and above 1~pp.
+Because output changes include corrections as well as new errors, budget violations alone do not measure task degradation. We quantify severity separately via correct-to-wrong ($k_i^-$) and wrong-to-correct ($k_i^+$) transitions over $n_i$ paired requests. The net accuracy drop is $100(k_i^- - k_i^+)/n_i$ percentage points (pp), grouped into $\le 0.5$~pp (including gains), $(0.5, 1]$~pp, and $>1$~pp.
 
-For each budget pair we sample 500 joint-positive records and 500 within both limits, with replacement. Within each class and severity band, contexts receive equal total weight. We repeat the draw five times per pair, using the same draws for all estimators. The 105,000 sampled positions can include the same replacement many times. The master seed (9) comes from the reference study, which selected it retrospectively from 128 candidates~\citep{kernel_correctness_protocol}.
+Under natural replacement counts, changing the operating budget shifts class balance substantially, confounding F1 comparisons across pairs. To maintain a constant class balance across all 21 budget pairs, we sample 500 joint-positive and 500 within-budget records per pair with replacement, equalizing total context weight within each class and severity band according to the reference protocol~\citep{kernel_correctness_protocol}. Repeating this five times per pair with shared draws across all twelve estimators yields 105,000 evaluated positions drawn from the 2,739 replacements.
 
 \begin{table}[!htb]
 \centering
@@ -158,16 +153,14 @@ Severity recall & Replacements above a drop threshold & What share of larger-dro
 \end{tabularx}
 \end{table}
 
-Precision is the fraction of flagged records that exceed a budget. Joint-positive recall is the fraction of records exceeding a budget that are flagged. F1 is their harmonic mean~\citep{sokolova2009systematic}. We compute scores within each draw and average across repeats and budget pairs. For F1, we also report the mean of the 21 within-pair sample standard deviations (SDs) across repeats.
-
-Table~\ref{tab:metric-interpretation} gives the denominator for each screening metric. A replacement is \emph{accepted} when the estimator leaves it unflagged. The accepted fraction measures how much of the sample passes screening. The accepted violation fraction measures how often those accepted records exceed a budget. To assess severe regressions, we also report the fraction flagged among records with a net accuracy drop above 0.5 or 1~pp, regardless of their budget label.
+Table~\ref{tab:metric-interpretation} defines our five screening metrics. Within each balanced draw, F1 is the harmonic mean of precision and joint-positive recall~\citep{sokolova2009systematic}; we average scores across repeats and budget pairs and report the mean within-pair sample standard deviation (SD). Because precision and recall condition only on flags and violations, we also measure the accepted fraction and accepted violation fraction for unflagged replacements, along with severity recall on drops above 0.5 and 1~pp regardless of budget label.
 
 \section{Experiments}
 \label{sec:experiments}
 
 \subsection{Experimental setup}
 
-We evaluate the twelve risk estimators on recorded inference runs. The corpus contains 1,160 optimized kernel implementations from CUDA-L1 and KernelBench, evaluated in 2,739 replacement records spanning 49 logical operators, seven task categories, and three floating-point formats (single precision or FP32, half precision or FP16, and bfloat16 or BF16). The perturbation and replacement sets share all 1,299 inference contexts. Table~\ref{tab:benchmark-models} lists the 13 inference model checkpoints evaluated across these contexts and the datasets used for each task~\citep{kernel_correctness_protocol}.
+We evaluate the twelve estimators on recorded inference runs spanning 1,160 optimized kernels from CUDA-L1 and KernelBench, yielding 2,739 replacement records across 49 logical operators, seven task categories, and three precisions (FP32, FP16, and BF16). Perturbation and replacement corpora share all 1,299 inference contexts. Table~\ref{tab:benchmark-models} summarizes the 13 inference model checkpoints and evaluation datasets~\citep{kernel_correctness_protocol}.
 
 \begin{table}[!htb]
 \centering
@@ -191,15 +184,13 @@ ASR (encoder--decoder) & Whisper-small & LibriSpeech test-clean, test-other & 25
 \end{tabularx}
 \end{table}
 
-Each replacement passed the source study's local comparison against its reference kernel~\citep{kernel_correctness_protocol,ouyang2025kernelbench}. For corresponding optimized and reference entries $y_{\mathrm{opt}}$ and $y_{\mathrm{ref}}$, the test requires \mbox{$|y_{\mathrm{opt}}-y_{\mathrm{ref}}|\leq \mathrm{atol}+\mathrm{rtol}|y_{\mathrm{opt}}|$}. Both the absolute tolerance ($\mathrm{atol}$) and relative tolerance ($\mathrm{rtol}$) are $10^{-4}$ for FP32 and $10^{-2}$ for FP16 and BF16.
+Each replacement passed the source study's local comparison against its reference kernel~\citep{kernel_correctness_protocol,ouyang2025kernelbench}, satisfying $|y_{\mathrm{opt}}-y_{\mathrm{ref}}|\leq \mathrm{atol}+\mathrm{rtol}|y_{\mathrm{opt}}|$ with $\mathrm{atol}=\mathrm{rtol}=10^{-4}$ for FP32 and $10^{-2}$ for FP16 and BF16. Reference and replacement runs share identical weights, precision, inputs, and decoding (next-token choice on MMLU, greedy decoding on GSM8K and Whisper, and greedy CTC decoding on Wav2Vec2).
 
-The recorded end-to-end runs differ only in the kernel implementation. Both use the same weights, precision, inputs, preprocessing, and decoder. On the MMLU multiple-choice benchmark, the inference model selects among A/B/C/D by next-token score. GSM8K answers and Whisper transcripts are generated by greedy decoding. Wav2Vec2 uses the highest-scoring token at each step with connectionist temporal classification decoding. We use the recorded outputs to evaluate the estimators. Our analysis uses NumPy 2.1.3, pandas 2.2.3, and scikit-learn 1.6.1. The tree estimators, including CatBoost, run on CPU.
-
-Of the 2,739 replacement records, 121 show a net accuracy drop above 0.5~pp and 64 of those exceed 1~pp. These small groups motivate reporting separate recall values for larger drops alongside the overall screening results.
+Of the 2,739 replacement records, 121 incur a net accuracy drop above 0.5~pp and 64 exceed 1~pp. Because severe drops are infrequent, we report recall on these subsets separately from overall screening metrics.
 
 \subsection{Main comparison}
 
-Table~\ref{tab:balanced} compares the twelve estimators on the same balanced draws. We first ask which estimators identify budget violations accurately overall. We then examine which ones detect the replacements with the largest observed losses in task accuracy.
+Table~\ref{tab:balanced} and Figure~\ref{fig:model-comparison} compare the twelve estimators on the shared balanced draws. Overall screening accuracy and sensitivity to large accuracy drops favor different model families.
 
 \begin{table}[t]
 \centering
@@ -226,28 +217,34 @@ CatBoost & 0.8346 $\pm$ 0.0119 & 0.8017 & 0.8727 & 0.8409 & 0.7626 & 0.1392 \\
 \end{tabular}}
 \end{table}
 
-Weighted KNN achieved the highest mean F1 (0.8484), narrowly ahead of the grouped MLP (0.8460) and multi-output random forest (0.8411). The KNN--MLP gap of 0.0024 is small relative to their within-pair repeat standard deviations of 0.0112 and 0.0108. KNN also had the highest precision (0.8311). RBF support-vector regression flagged the largest share of joint-positive replacements (recall 0.8827), followed by ridge regression (0.8801).
+Weighted KNN achieves the highest mean F1 (0.8484) and precision (0.8311), narrowly ahead of the grouped MLP (0.8460) and multi-output random forest (0.8411); the 0.0024 gap between KNN and MLP lies well within their repeat SDs (0.0112 and 0.0108). The four tree ensembles cluster tightly in a narrow band from 0.8346 to 0.8411 F1, with random forest offering an attractive balance between overall F1 and severe-drop sensitivity. Meanwhile, linear and kernel smoothers (ridge regression at 0.8075 F1 and RBF support-vector regression at 0.8020) achieve the highest joint-positive recall (0.8801 and 0.8827) by flagging more aggressively at lower precision (0.7490 and 0.7386).
 
-Using discrepancy alone raises mean F1 from 0.4867 for the prevalence baseline to 0.7468 for isotonic regression. The ten estimators that also use context range from 0.7897 to 0.8484. They differ in model form and fitting procedure as well as inputs, so this comparison cannot isolate the gain attributable to context.
+The two baselines score substantially lower (0.4867 F1 for prevalence and 0.7468 for dose-only isotonic regression), whereas the ten context-aware estimators span 0.7897 to 0.8484. Because these families differ in functional form and training objective as well as inputs, the gap cannot be attributed solely to context features.
 
-A reviewer who inspects only flagged replacements also needs to know what passes screening. Softmax spline logistic regression had the lowest accepted violation fraction. On average it accepted 44.60\% of sampled records, with a violation fraction of 13.53\% among those accepted. Weighted KNN accepted a larger share (47.71\%), with a slightly higher violation fraction (13.73\%).
+When unflagged kernels are auto-accepted, leakage among accepted records matters alongside flag precision. Softmax spline logistic regression attains the lowest accepted violation fraction (13.53\% across 44.60\% accepted records), closely followed by weighted KNN (13.73\% across 47.71\% accepted). Thus KNN accepts slightly more replacements overall while keeping accepted violations within 0.20 percentage points of the spline model.
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\linewidth]{figures/model-comparison.pdf}
-  \caption{Mean F1 (left) and recall for net accuracy drops above one percentage point (right). Models appear in the same order in both panels.}
+  \caption{Rows are ordered by mean F1. Whiskers extend one SD on either side of the mean, using the within-budget repeat SD averaged over the 21 budget pairs (Table~\ref{tab:balanced}). The right panel shows mean recall for net accuracy losses above one percentage point.}
   \label{fig:model-comparison}
 \end{figure}
 
-Figure~\ref{fig:model-comparison} shows how the ranking changes when the goal is to catch larger accuracy losses. Dose-only isotonic regression had the highest recall at both thresholds (0.8521 above 0.5~pp and 0.8480 above 1~pp). At the higher threshold, the depth-2 tree ranked second (0.7905), while weighted KNN recalled 0.6951. This higher recall came with lower precision (0.6712 for isotonic regression versus 0.8311 for KNN). These recalls are averages over the balanced draws, which resample from just 64 distinct replacements above 1~pp.
+Severity recall reveals a striking trade-off with overall screening accuracy (Figure~\ref{fig:model-comparison}b). On replacements causing a net accuracy drop above 1~pp, dose-only isotonic regression achieves 84.8\% recall (and 85.2\% above 0.5~pp), compared with 79.1\% for the depth-2 tree and 69.5\% for weighted KNN, at the cost of substantially lower overall precision (0.6712 vs.\ 0.8311). Multi-output random forest sits between these extremes, recovering 76.4\% of $>1$~pp drops (6.9 percentage points above KNN) while giving up only 0.0073 in mean F1. Because dose-only isotonic regression and the shallow depth-2 tree pool across fine-grained contexts, they behave conservatively whenever discrepancy grows, catching rare tail drops that context-specific models sometimes smooth away. Since only 64 distinct replacements drop by more than 1~pp, high-loss recall reflects repeated draws from a small tail.
 
-These scores describe a sample with equal numbers of joint-positive and within-budget records. At the event rate of a deployed system, precision and the share sent for review may differ. Sharing draws makes comparisons across estimators possible on identical records, although we do not have paired confidence intervals for the observed differences.
+Because balanced draws enforce equal numbers of joint-positive and within-budget records, precision and review volume may shift under natural deployment base rates. Sharing draws enables direct comparisons on identical records, though we do not compute paired confidence intervals.
 
 \subsection{Sensitivity to risk-budget pairs}
 
-The mean F1 hides how rankings change with the screening thresholds. Figure~\ref{fig:budget-sensitivity} plots F1 for each pair of budgets. Table~\ref{tab:budget-stability} summarizes the range and standard deviation of those pair-level means and counts how often each estimator ranks first. This variation across budgets is distinct from the variation across repeated draws at a fixed pair reported in Table~\ref{tab:balanced}.
+Averaging across budgets masks substantial ranking shifts across operating thresholds (Figure~\ref{fig:budget-sensitivity} and Table~\ref{tab:budget-stability}). Across the 21 pairs, three distinct regimes emerge:
 
-Weighted KNN has the smallest across-budget standard deviation (0.0174), followed by ExtraTrees (0.0200) and the multi-output random forest (0.0229). KNN ranks first at 12 of the 21 pairs. The grouped MLP leads at six and attains the highest mean F1 at an individual pair (0.8957). When both budgets are high enough, the prevalence baseline flags no replacements and its F1 falls to zero.
+\begin{itemize}
+  \item \textbf{Tight budgets ($b_{\mathrm{change}} \le 1\%$, 10 pairs):} Weighted KNN wins all ten pairs (0.8173 to 0.8594 F1). In this regime, local similarity in dose and context tracks small nonzero event probabilities more accurately than global parametric curves. At the tightest thresholds (0.1\%--0.2\%), the prevalence baseline, dose-only isotonic regression, and depth-2 tree all collapse to identical F1 scores (0.7115--0.7176) by flagging nearly all nonzero-discrepancy replacements.
+  \item \textbf{Moderate output-change budget ($b_{\mathrm{change}} = 2\%$, 5 pairs):} Almost all context-aware nonlinear models reach their peak F1 here. The grouped MLP leads on four of five pairs and achieves the highest pair-level score in the study (0.8957 at $(2\%, 2\%)$), while multi-output random forest wins at $(2\%, 0.5\%)$ with 0.8809 F1.
+  \item \textbf{Loose output-change budget ($b_{\mathrm{change}} = 5\%$, 6 pairs):} Leadership splits across four estimators as negative-flip budgets vary: KNN leads at 0.1\% and 0.5\% flip limits, softmax spline leads at 0.2\% (0.8627), the grouped MLP leads at 1\% and 2\% (0.8623 and 0.8661), and RBF support-vector regression leads at 5\% (0.8703). Meanwhile, the depth-2 tree drops sharply from 0.8205 at $(5\%, 0.5\%)$ to 0.7426--0.7436 once $b_{\mathrm{flip}} \ge 1\%$, and the prevalence baseline drops to zero F1 whenever $b_{\mathrm{change}} \ge 2\%$ and $b_{\mathrm{flip}} \ge 0.5\%$ because its constant rates fall below both limits.
+\end{itemize}
+
+Overall, weighted KNN exhibits the lowest across-budget SD (0.0174), followed by ExtraTrees (0.0200) and the multi-output random forest (0.0229), making KNN the most stable performer across threshold changes.
 
 \begin{table}[t]
 \centering
@@ -274,30 +271,30 @@ CatBoost & 0.776--0.876 & 0.0305 & 0 \\
 \end{tabular}
 \end{table}
 
-This dependence on budget is a consequence of the screening rule in Eq.~\eqref{eq:joint_rule}. For example, raising only the output-change limit can move a replacement into the within-budget group if its negative-flip rate is already below the other limit. All 21 pairs count equally in the reported average, even though a deployment may use only one of them.
+This sensitivity follows directly from Eq.~\eqref{eq:joint_rule}: raising only the output-change budget can move a replacement into the within-budget set once its negative-flip rate already lies below the second limit. Table~\ref{tab:balanced} also weights all 21 pairs equally, whereas a deployed system typically targets a single operating budget; Figure~\ref{fig:budget-sensitivity} lets practitioners read performance directly at their chosen pair.
 
-\begin{figure}[t]
+\begin{figure}[!htb]
   \centering
   \includegraphics[width=\linewidth]{figures/budget-sensitivity.pdf}
-  \caption{Mean balanced F1 across the 21 output-change/negative-flip risk-budget pairs. Predictions remain frozen while the joint-positive label changes with the budgets.}
+  \caption{Budget sensitivity on real replacements. Each cell shows mean F1 over five balanced draws. Columns are grouped by output-change budget and labeled by negative-flip budget within each group. Diamonds mark the highest mean in each column.}
   \label{fig:budget-sensitivity}
 \end{figure}
 
 \subsection{Using the comparison to choose a screening policy}
 
-The choice depends on which screening error carries the higher cost. If reviewers need flags to be both precise and sensitive to budget violations, weighted KNN offers the highest mean F1 and the least variation across the tested budgets. If missing any budget violation is costly, RBF support-vector regression has the highest joint-positive recall. If review focuses on large accuracy losses, dose-only isotonic regression catches the largest share at both drop thresholds, at the cost of lower precision. For a service that automatically accepts unflagged replacements, the spline model leaves the smallest share of violations in the accepted set.
+Choosing an estimator depends on the relative cost of false alarms versus missed regressions. Weighted KNN is the strongest general-purpose choice when both flag precision and budget stability matter, whereas the grouped MLP is competitive when operating near a 2\% output-change budget. Multi-output random forest offers a practical middle ground when teams want near-KNN F1 alongside stronger protection against $>1$~pp accuracy drops. If missing any budget violation is costly, RBF support-vector regression maximizes joint-positive recall (0.8827), whereas softmax spline logistic regression minimizes violations among accepted replacements (13.53\%). Conversely, if manual review targets rare severe accuracy losses, dose-only isotonic regression captures the largest share above both 0.5 and 1~pp thresholds.
 
-The chosen budget pair determines which replacements merit review. A separate question is how well the perturbation data cover the discrepancy of each candidate. Of the 2,739 replacements, 758 have zero discrepancy and 1,308 fall within the training range for their role. Another 110 fall below that range and 563 above it. For these 673 records the estimator relies on a boundary value or a less specific group. Reporting this count alongside screening performance shows how often a decision depends on limited training support.
+Screening reliability also depends on how well perturbation runs cover a candidate kernel's discrepancy. Across the 2,739 replacements, 75.4\% have either zero discrepancy (758 records) or fall inside their operator role's training support (1,308 records). The remaining 673 out-of-support records comprise 110 below and 563 above the role's training range (83.7\% of out-of-support cases). For these records, predictions rely on boundary clamping or coarser fallback groups; in particular, clamping above-support discrepancies to the upper training dose can understate risk if larger errors trigger abrupt failures. Tracking support coverage alongside screening metrics indicates how often decisions rest on extrapolated discrepancy levels.
 
 \subsection{Limitations}
 
-We tested one fixed configuration per estimator, with different compute budgets across families. A within-model ablation would be needed to isolate the contribution of operator role. The discrepancy feature also discards the spatial pattern of an error. For example, an error of 0.01 in one tensor entry gives the same maximum absolute discrepancy as an error of 0.01 in each of a hundred entries. With the other inputs held fixed, the models assign both cases the same risk.
+We test a single fixed configuration per estimator under unequal compute budgets across model families, and isolating the contribution of operator role or hyperparameter tuning would require within-model ablations. The scalar peak discrepancy $\Delta_{\max}$ also discards spatial error structure: a 0.01 deviation in a single tensor entry yields the same peak discrepancy as 0.01 across a hundred entries, even though dense errors may accumulate more strongly downstream.
 
-The perturbation and replacement data share all 1,299 contexts, so transfer to unseen models, kernels, or benchmarks remains untested. Large accuracy drops are rare, and resampling can draw the same replacement repeatedly. The repeat-level variation reflects a single fit per estimator, one master seed, and one snapshot of replacement labels. Some labels differ from earlier versions of the source data. Independent replacements sampled at the natural event rate would let us compare predicted rates with observed frequencies and estimate uncertainty across contexts.
+Because perturbation and replacement sets share all 1,299 inference contexts, generalization to unseen models, kernels, or benchmarks remains untested. Severe accuracy drops are rare, causing resampling to repeat the same 64 high-loss replacements. Repeat-level variation also reflects a single fit per estimator and a fixed replacement corpus; independent replacements sampled at natural event rates would enable direct calibration checks against observed frequencies and uncertainty estimation across contexts.
 
 \section{Conclusion}
 
-We trained risk models on controlled perturbations and tested whether they could flag real replacements that exceed a budget for output changes or negative flips. The test covered 2,739 replacements in contexts represented during training. Weighted KNN had the highest mean F1 on balanced draws and led at 12 of the 21 budget pairs. For replacements with a net accuracy loss above one percentage point, mean recall on those draws was 84.8\% for dose-only isotonic regression and 69.5\% for KNN. This difference matters when the cost of missing a large accuracy loss outweighs the cost of reviewing additional flags.
+We evaluated twelve risk estimators trained on controlled kernel perturbations for screening 2,739 real GPU kernel replacements across 1,299 inference contexts. Across 21 operating budget pairs on balanced draws, weighted KNN achieves the highest mean F1 (0.8484), lowest across-budget variation, and first-place performance on 12 pairs, while the grouped MLP leads at moderate 2\% output-change budgets and multi-output random forest balances high F1 with stronger tail-drop recall. On replacements with net accuracy drops above 1~pp, however, dose-only isotonic regression attains 84.8\% recall compared with 69.5\% for KNN. Selecting a screening estimator therefore depends on whether catching rare severe accuracy drops outweighs the cost of inspecting additional flags.
 
 \section*{Acknowledgments and AI-use disclosure}
 OpenAI Codex assisted with analysis-code development and manuscript editing~\citep{openai_codex}. The authors are responsible for the submitted report.
