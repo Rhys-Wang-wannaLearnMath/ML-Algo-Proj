@@ -167,11 +167,11 @@ Table~\ref{tab:metric-interpretation} gives the denominator for each screening m
 
 \subsection{Experimental setup}
 
-We evaluate the twelve risk estimators on recorded inference runs. The corpus contains 1,160 optimized kernel implementations from CUDA-L1 and KernelBench, evaluated in 2,739 replacement records spanning 49 logical operators, seven task categories, and three floating-point formats (single precision or FP32, half precision or FP16, and bfloat16 or BF16). The perturbation and replacement sets share all 1,299 inference contexts. The source reports 13 inference models across these contexts~\citep{kernel_correctness_protocol}. Table~\ref{tab:benchmark-models} gives the twelve distinct model names identifiable in the benchmark breakdown.
+We evaluate the twelve risk estimators on recorded inference runs. The corpus contains 1,160 optimized kernel implementations from CUDA-L1 and KernelBench, evaluated in 2,739 replacement records spanning 49 logical operators, seven task categories, and three floating-point formats (single precision or FP32, half precision or FP16, and bfloat16 or BF16). The perturbation and replacement sets share all 1,299 inference contexts. Table~\ref{tab:benchmark-models} lists the 13 inference model checkpoints evaluated across these contexts and the datasets used for each task~\citep{kernel_correctness_protocol}.
 
 \begin{table}[!htb]
 \centering
-\caption{Inference models, benchmarks, and inputs per dataset in the replacement evaluation. Some models appear under more than one task.}
+\caption{Inference models and benchmarks in the replacement evaluation. Extractive QA and natural language inference use distinct DeBERTa-v3-L checkpoints. Input counts follow the source evaluation protocol.}
 \label{tab:benchmark-models}
 \scriptsize
 \setlength{\tabcolsep}{3pt}
@@ -183,8 +183,8 @@ Task & Inference models & Datasets & Inputs per dataset \\
 Multiple-choice QA & Qwen3-8B/14B; Gemma-4-E4B/12B & MMLU & 1,000 \\
 Text generation & Qwen3-8B/14B; Gemma-4-E4B/12B & GSM8K & 1,000 \\
 Image classification & ViT-Base/Large; DINOv2-Large; ConvNeXT-Base; CLIP ViT-B/32 & ImageNet-V2, ImageNet-A, ImageNet-Sketch & 3,000 \\
-Extractive QA & DeBERTa-v3-L & SQuAD v2; AdvQA & 3,612; 3,000 \\
-Text classification (natural language inference) & DeBERTa-v3-L & MNLI, SNLI, ANLI & 2,000 \\
+Extractive QA & DeBERTa-v3-L-SQuAD2 & SQuAD v2; AdvQA & 3,612; 3,000 \\
+Text classification (natural language inference) & DeBERTa-v3-L-ZeroShot & MNLI, SNLI, ANLI & 2,000 \\
 ASR (connectionist temporal classification) & Wav2Vec2-base & LibriSpeech test-clean, test-other & 256 each \\
 ASR (encoder--decoder) & Whisper-small & LibriSpeech test-clean, test-other & 256 each \\
 \bottomrule
